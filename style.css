@@ -224,6 +224,51 @@ header > select:focus {
     border-bottom: 1px solid var(--line)
 }
 
+/* Aucune place à la date choisie : proposition de passer à « Quand partir » */
+.when-offer {
+    margin-top: 7px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #eef3fa;
+    border: 1px solid #cfdcef;
+    color: var(--ink);
+    line-height: 1.4
+}
+
+.when-offer-b {
+    display: flex;
+    gap: 6px;
+    margin-top: 7px
+}
+
+.when-offer button {
+    padding: 5px 12px;
+    border: 0;
+    border-radius: 6px;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer
+}
+
+.when-offer .when-yes {
+    background: var(--accent);
+    color: #fff
+}
+
+.when-offer .when-no {
+    background: transparent;
+    color: var(--mute)
+}
+
+.when-offer .when-no:hover {
+    color: var(--ink)
+}
+
+body.night .when-offer {
+    background: rgba(77, 138, 222, .12);
+    border-color: var(--line)
+}
+
 #list {
     overflow: auto;
     flex: 1;
@@ -1201,12 +1246,271 @@ header > select:focus {
     font-weight: 600
 }
 
+/* Places MAX JEUNE seulement depuis une gare en amont du train : billet à prendre depuis cette gare */
+.tup {
+    margin-top: 6px;
+    padding: 5px 8px;
+    border-left: 3px solid #c77a00;
+    border-radius: 4px;
+    background: rgba(199, 122, 0, .09);
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: #6b4300
+}
+
+/* Bouton « Trajet complet » (à droite des liens de réservation) et liste de toutes les gares du train */
+.tfull-btn {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    padding: 0;
+    color: var(--mute);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: background .15s, color .15s, border-color .15s
+}
+
+/* Infobulle (data-tip) : au-dessus du bouton, alignée à sa droite, dès le survol ou le focus clavier */
+.tfull-btn {
+    position: relative
+}
+
+.tfull-btn::after {
+    content: attr(data-tip);
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 7px);
+    z-index: 20;
+    width: max-content;
+    max-width: 210px;
+    padding: 6px 9px;
+    border-radius: 6px;
+    background: #1b2a3a;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.35;
+    text-align: left;
+    white-space: normal;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, .18);
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(3px);
+    transition: opacity .12s, transform .12s
+}
+
+.tfull-btn:hover::after,
+.tfull-btn:focus-visible::after {
+    opacity: 1;
+    transform: none;
+    transition-delay: .15s
+}
+
+.tfull-btn.on::after {
+    content: "Masquer le trajet complet"
+}
+
+body.night .tfull-btn::after {
+    background: #e3e9f0;
+    color: #1b2a3a
+}
+
+@media (hover: none) {
+    .tfull-btn::after {
+        display: none
+    }
+}
+
+.tfull-btn:hover {
+    color: #c77a00;
+    border-color: rgba(199, 122, 0, .35)
+}
+
+.tfull-btn.on {
+    color: #c77a00;
+    background: rgba(199, 122, 0, .12);
+    border-color: rgba(199, 122, 0, .35)
+}
+
+.tfull-btn:focus-visible {
+    outline: 2px solid #c77a00;
+    outline-offset: 2px
+}
+
+.tfull {
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-left: 3px solid #c77a00;
+    border-radius: 4px;
+    background: rgba(199, 122, 0, .06);
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--mute)
+}
+
+.tfull-h {
+    font-weight: 600;
+    margin-bottom: 3px
+}
+
+.tfull ol {
+    margin: 0;
+    padding: 0;
+    list-style: none
+}
+
+.tfull li {
+    display: flex;
+    gap: 8px
+}
+
+.tfull-t {
+    flex: 0 0 auto;
+    min-width: 42px;
+    font-variant-numeric: tabular-nums
+}
+
+.tfull-t em {
+    font-style: normal;
+    opacity: .7;
+    margin-left: 3px
+}
+
+.tfull li.on {
+    color: var(--ink)
+}
+
+.tfull li.end {
+    font-weight: 700
+}
+
+body.night .tfull {
+    background: rgba(240, 170, 60, .08)
+}
+
+body.night .tup {
+    background: rgba(240, 170, 60, .12);
+    color: #f0c27a
+}
+
 /* Variantes d'itinéraire (Tous / Direct / via X…) : boutons pour n'afficher qu'une variante sur la carte et dans la liste */
 .vchips {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
     margin: 2px 0 10px
+}
+
+/* Itinéraire avec correspondance : un clic sur l'un de ses trains ne montre que lui sur la carte (les autres sont estompés) */
+.tconn.pickable .tleg {
+    border-radius: 6px;
+    transition: background .15s, opacity .15s, box-shadow .15s
+}
+
+.tconn.pickable .tleg:hover {
+    background: rgba(31, 78, 140, .06)
+}
+
+.tconn .tleg.lsel {
+    box-shadow: inset 3px 0 var(--accent);
+    background: rgba(31, 78, 140, .08)
+}
+
+.tconn.has-lsel .tleg:not(.lsel) {
+    opacity: .5
+}
+
+/* Boutons au-dessus de la légende des vitesses : Trajet complet / Train 1 / Train 2… (itinéraire avec correspondance affiché) */
+#legbar {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 6px);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 2px;
+    width: max-content;
+    max-width: 260px;
+    padding: 3px;
+    background: #fff;
+    border-radius: 9px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .25)
+}
+
+#legbar[hidden] {
+    display: none
+}
+
+#legbar button {
+    padding: 4px 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background .15s, color .15s
+}
+
+#legbar button:hover {
+    background: rgba(31, 78, 140, .08)
+}
+
+#legbar button.sel {
+    background: var(--accent);
+    color: #fff
+}
+
+#legbar button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px
+}
+
+/* Train N + son symbole « trajet complet » (toutes les gares du train) */
+.lb-grp {
+    display: inline-flex;
+    align-items: center
+}
+
+#legbar .lb-full {
+    display: grid;
+    place-items: center;
+    padding: 3px 4px;
+    color: var(--mute)
+}
+
+#legbar .lb-full svg {
+    width: 14px;
+    height: 14px
+}
+
+/* Train direct : bouton unique, symbole + texte */
+#legbar .lb-full.lb-one {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px 4px 7px;
+    color: var(--ink)
+}
+
+#legbar .lb-full:hover,
+#legbar .lb-full.on {
+    color: #c77a00;
+    background: rgba(199, 122, 0, .12)
+}
+
+body.night #legbar {
+    background: var(--card)
+}
+
+body.night .tconn .tleg.lsel {
+    background: rgba(127, 176, 240, .1)
 }
 
 #list .vchip {
@@ -3017,6 +3321,34 @@ body.night .ttime .jplus {
 #recent-list .recent-go:hover {
     color: var(--accent);
     background-color: #eef3fa
+}
+
+/* Deux lignes : départ → destination, puis en petit la date et les autres réglages de la recherche */
+#recent-list .recent-go {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    background-position: 10px 9px
+}
+
+#recent-list .rc-t,
+#recent-list .rc-s {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap
+}
+
+#recent-list .rc-s {
+    font-size: 11.5px;
+    line-height: 1.3;
+    color: var(--mute)
+}
+
+#recent-list .recent-go.past .rc-s {
+    opacity: .75
 }
 
 #recent-list .recent-x {
