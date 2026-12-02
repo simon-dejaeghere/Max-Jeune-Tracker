@@ -1801,7 +1801,7 @@
   function ttLayer(before) {
     if (!ttData || map.getSource("tt")) return;
     map.addSource("tt", { type: "image", url: ttData.url, coordinates: ttData.coordinates });
-    map.addLayer({ id: "tt", type: "raster", source: "tt", paint: { "raster-opacity": 0, "raster-resampling": "linear", "raster-fade-duration": 0 } }, before);
+    map.addLayer({ id: "tt", type: "raster", source: "tt", layout: { visibility: wxShown() ? "none" : "visible" }, paint: { "raster-opacity": 0, "raster-resampling": "linear", "raster-fade-duration": 0 } }, before);
     requestAnimationFrame(() => map.getLayer("tt") && map.setPaintProperty("tt", "raster-opacity", ttOpacity()));
   }
   /* La légende du temps de parcours se place au-dessus de celle des vitesses quand celle-ci est affichée */
@@ -1815,7 +1815,7 @@
   function setTravelTime(pts) {
     if (map.getLayer("tt")) map.removeLayer("tt");
     if (map.getSource("tt")) map.removeSource("tt");
-    ttData = null; $("ttlegend").classList.remove("show");
+    ttData = null; legendUpd();
     if (pts.length < 3) return;
     const M = pts.map(p => ({ ...p, m: maplibregl.MercatorCoordinate.fromLngLat(p.xy) }));
     const lat0 = M.reduce((s, p) => s + p.xy[1], 0) / M.length, km = 40075 * Math.cos(lat0 * Math.PI / 180);   // km par unité Mercator
@@ -1860,7 +1860,7 @@
     const ticks = []; for (let m = 0; m <= max; m += step) ticks.push(m);
     $("ttlegend").querySelector(".bar").style.background = `linear-gradient(90deg, ${TT_RAMP.map(([t, c]) => `rgb(${c}) ${t * 100}%`).join(", ")})`;
     $("tt-sc").innerHTML = ticks.map(m => `<span style="--x:${m / max}">${m ? `${m / 60} h` : "0"}</span>`).join("");
-    $("ttlegend").classList.add("show"); ttPlace();
+    legendUpd();
   }
 
   /* Apparition des trajets : chaque ligne se dessine de la gare de départ vers la gare d'arrivée (coordonnées déjà dans ce sens),
@@ -1965,6 +1965,244 @@
   const kindsOf = i => Object.keys(KIND).filter(k => [...i.free, ...(i.rfree || [])].some(t => hasKind(t, k)));
   const dotBg = ks => ks.length < 2 ? KIND[ks[0]]?.[1] || "var(--ko)"
     : `conic-gradient(${ks.map((k, j) => `${KIND[k][1]} ${j * 360 / ks.length}deg ${(j + 1) * 360 / ks.length}deg`).join(", ")})`;
+  /* ---------- Météo prévue à destination le jour de l'aller (Open-Meteo, gratuit, sans clé) ----------
+     Prévisions disponibles sur 16 jours : au-delà, rien n'est affiché. Un seul appel pour toutes les gares (plusieurs
+     coordonnées par requête, par paquets de 100), mis en cache. Mode « toutes les gares de départ » : météo de la destination
+     fixe, ajoutée à la ligne de statut. Échec silencieux : la liste reste sans météo. */
+  const WX_URL = "https://api.open-meteo.com/v1/forecast", WX_DAYS = 16, WXC = new Map();
+  const WMO = [[[0], "☀️", "Ensoleillé"], [[1], "🌤️", "Plutôt ensoleillé"], [[2], "⛅", "Partiellement nuageux"], [[3], "☁️", "Couvert"],
+    [[45, 48], "🌫️", "Brouillard"], [[51, 53, 55, 56, 57], "🌦️", "Bruine"], [[61, 63, 65, 66, 67, 80, 81, 82], "🌧️", "Pluie"],
+    [[71, 73, 75, 77, 85, 86], "🌨️", "Neige"], [[95, 96, 99], "⛈️", "Orage"]];
+  const wmo = c => WMO.find(([cs]) => cs.includes(c)) || [[], "🌡️", "Météo"];
+  let wxRun = 0;
+  /* Prévision du jour pour une liste de coordonnées [lng, lat] : une requête par paquet de 100, résultats mis en cache.
+     Renvoie, dans l'ordre, l'objet « daily » d'Open-Meteo de chaque point, ou null en cas d'échec. */
+  function wxFetch(coords, date) {
+    const key = c => `${date}|${c[1].toFixed(2)},${c[0].toFixed(2)}`;
+    const miss = [...new Map(coords.filter(c => !WXC.has(key(c))).map(c => [key(c), c])).values()];
+    for (let i = 0; i < miss.length; i += 100) {
+      const chunk = miss.slice(i, i + 100);
+      const q = new URLSearchParams({ latitude: chunk.map(c => c[1].toFixed(3)).join(","), longitude: chunk.map(c => c[0].toFixed(3)).join(","),
+        daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max", timezone: "Europe/Paris", start_date: date, end_date: date });
+      const p = fetch(`${WX_URL}?${q}`).then(r => r.ok ? r.json() : Promise.reject()).then(j => [].concat(j).map(x => x.daily));
+      chunk.forEach((c, k) => WXC.set(key(c), p.then(ds => ds[k]).catch(() => { WXC.delete(key(c)); return null; })));
+    }
+    return Promise.all(coords.map(c => WXC.get(key(c))));
+  }
+  const wxInRange = date => { const d = (new Date(`${date}T12:00`) - new Date(`${iso(new Date())}T12:00`)) / 864e5; return d >= 0 && d < WX_DAYS; };
+
+  /* ---------- Météo sur la carte, par grandes zones ----------
+     Un pictogramme et la température maximale, dessinés directement sur le fond de carte (couche de symboles, sans pastille),
+     pour une trentaine de grandes zones de France. Chaque zone est placée au cœur de son territoire, à l'écart des grandes gares,
+     pour ne pas couvrir les destinations. Affichée ou non selon le bouton de la carte (choix mémorisé), pour le jour de l'aller. */
+  const WX_ZONES = [["Nord", 2.75, 50.05], ["Picardie", 2.15, 49.55], ["Haute-Normandie", 1.05, 49.75], ["Normandie", 0.1, 48.95], ["Finistère", -4.05, 48.2],
+    ["Bretagne", -2.55, 48.15], ["Pays de la Loire", -0.75, 47.6], ["Vendée", -1.3, 46.65], ["Île-de-France", 2.5, 48.55], ["Champagne", 4.3, 48.85],
+    ["Lorraine", 6.3, 48.95], ["Alsace", 7.35, 48.25], ["Centre", 1.75, 47.35], ["Bourgogne", 4.25, 47.15], ["Franche-Comté", 6.15, 47.05],
+    ["Poitou", 0.05, 46.2], ["Limousin", 1.6, 45.55], ["Auvergne", 3.05, 45.25], ["Rhône", 4.45, 45.95], ["Alpes", 6.4, 45.4],
+    ["Gironde", -0.6, 44.45], ["Landes", -0.85, 43.85], ["Pyrénées", 0.2, 43.05], ["Midi-Pyrénées", 1.75, 44.05], ["Languedoc", 3.25, 43.85],
+    ["Roussillon", 2.55, 42.75], ["Provence", 5.9, 43.75], ["Côte d'Azur", 6.75, 44.05], ["Corse", 9.1, 42.2]];
+  /* Zones affichées dès la vue de la France entière (les autres apparaissent en zoomant) */
+  const WX_BIG = new Set(["Nord", "Normandie", "Bretagne", "Pays de la Loire", "Île-de-France", "Lorraine", "Alsace", "Centre", "Bourgogne", "Poitou",
+    "Auvergne", "Alpes", "Gironde", "Midi-Pyrénées", "Languedoc", "Provence", "Corse"]);
+  let WX_ON = false;   // par défaut : fond « temps de parcours » (le choix n'est pas mémorisé)
+  try { localStorage.removeItem("wxMap"); } catch { }   // ancien choix mémorisé
+  let wxZonesData = { type: "FeatureCollection", features: [] }, wxZRun = 0;
+  /* Image d'une zone (« wx-<code>-<temp> ») créée à la demande : emoji, et température avec un liseré couleur du fond de carte */
+  function wxImage(code, t) {
+    const ink = NIGHT ? "#e3e9f0" : "#1b2a3a", halo = NIGHT ? "rgba(15,22,33,.85)" : "rgba(255,255,255,.9)";
+    return canvasImg(76, 34, g => {
+      g.textBaseline = "middle"; g.font = "22px 'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif";
+      g.textAlign = "right"; g.fillText(wmo(code)[1], 36, 18);
+      g.font = "700 15px 'Segoe UI',system-ui,sans-serif"; g.textAlign = "left";
+      g.lineJoin = "round"; g.lineWidth = 4; g.strokeStyle = halo; g.strokeText(`${t}°`, 39, 18); g.fillStyle = ink; g.fillText(`${t}°`, 39, 18);
+    });
+  }
+  /* Images créées avant d'envoyer les données à la carte : créées à la volée (styleimagemissing) pendant la préparation des tuiles,
+     la plupart des zones n'étaient pas dessinées */
+  const wxImages = fc => fc.features.forEach(f => {
+    const id = f.properties.img, m = /^wx-(\d+)-(-?\d+)$/.exec(id);
+    if (m && !map.hasImage(id)) map.addImage(id, wxImage(+m[1], +m[2]), { pixelRatio: PR });
+  });
+  /* Couche au-dessus des tracés et des points des gares, mais sous les noms des gares (recréée à chaque changement de style).
+     Toujours affichée, sans masquer les autres étiquettes (sinon la détection des chevauchements la cachait entièrement) :
+     les grandes zones (big) d'abord, les autres en zoomant, pour ne pas surcharger la vue de la France entière. */
+  /* Premier nom de gare (couche de symboles) placé après les points des destinations « pts » */
+  const wxBefore = () => {
+    const L = map.getStyle().layers, i = L.findIndex(l => l.id === "pts");
+    return (i >= 0 && L.slice(i + 1).find(l => l.type === "symbol")?.id) || (map.getLayer("lgv-casing") ? "lgv-casing" : undefined);
+  };
+  function wxLayer() {
+    if (map.getSource("wx")) return;
+    wxImages(wxZonesData);   // images perdues à chaque changement de style (mode nuit, fond de carte) : recréées aux bonnes couleurs
+    map.addSource("wx", { type: "geojson", data: wxZonesData });
+    map.addLayer({
+      id: "wx", type: "symbol", source: "wx", filter: ["any", ["get", "big"], [">=", ["zoom"], 5.8]],
+      layout: { visibility: WX_ON ? "visible" : "none", "icon-image": ["get", "img"], "icon-size": ["interpolate", ["linear"], ["zoom"], 4, .8, 7, 1],
+        "icon-allow-overlap": true, "icon-ignore-placement": true },
+      paint: { "icon-opacity": .95 }
+    }, wxBefore());
+    wxBgLayer();
+  }
+  map.on("style.load", wxLayer);
+  if (map.isStyleLoaded()) wxLayer();
+
+  /* Fond « météo » : quand la météo est affichée, il remplace le fond « temps de parcours ». La France est teintée selon le temps
+     prévu dans chaque zone (couleurs mêlées entre les zones, pondération inverse de la distance), découpée sur son contour. */
+  const WX_COL = [[255, 190, 30], [255, 222, 110], [196, 206, 218], [138, 150, 168], [182, 170, 196], [120, 180, 232], [40, 105, 205], [105, 215, 235], [125, 60, 175]];
+  const wmoIdx = c => WMO.findIndex(([cs]) => cs.includes(c));
+  let wxBgData = null;   // { url, coordinates } : image courante (recréée à chaque changement de style)
+  const wxShown = () => WX_ON && !!wxBgData;
+  function wxBgLayer() {
+    if (!wxBgData || map.getSource("wxbg")) return;
+    map.addSource("wxbg", { type: "image", url: wxBgData.url, coordinates: wxBgData.coordinates });
+    map.addLayer({ id: "wxbg", type: "raster", source: "wxbg", layout: { visibility: wxShown() ? "visible" : "none" },
+      paint: { "raster-opacity": ttOpacity(), "raster-resampling": "linear", "raster-fade-duration": 0 } }, ttBefore());
+  }
+  function setWxBg(pts) {
+    if (map.getLayer("wxbg")) map.removeLayer("wxbg");
+    if (map.getSource("wxbg")) map.removeSource("wxbg");
+    wxBgData = null;
+    if (pts.length) {
+      const M = (lng, lat) => maplibregl.MercatorCoordinate.fromLngLat([lng, lat]);
+      const a = M(-5.3, 51.2), b = M(9.7, 41.2), x0 = a.x, y0 = a.y, x1 = b.x, y1 = b.y;
+      const W = 300, H = Math.round(W * (y1 - y0) / (x1 - x0));
+      const P = pts.map(p => ({ m: M(...p.xy), c: p.col }));
+      const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+      const ctx = cv.getContext("2d"), img = ctx.createImageData(W, H), d = img.data, eps = ((x1 - x0) / 400) ** 2;
+      for (let j = 0; j < H; j++) {
+        const y = y0 + (y1 - y0) * (j + .5) / H;
+        for (let i = 0; i < W; i++) {
+          const x = x0 + (x1 - x0) * (i + .5) / W;
+          let r = 0, g = 0, bl = 0, den = 0;
+          for (const p of P) { const w = 1 / ((p.m.x - x) ** 2 + (p.m.y - y) ** 2 + eps) ** 2; r += w * p.c[0]; g += w * p.c[1]; bl += w * p.c[2]; den += w; }
+          const o = (j * W + i) * 4; d[o] = r / den; d[o + 1] = g / den; d[o + 2] = bl / den; d[o + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      ctx.globalCompositeOperation = "destination-in"; ctx.beginPath();
+      for (const ring of FRANCE) ring.forEach((p, k) => { const m = M(...p), px = (m.x - x0) / (x1 - x0) * W, py = (m.y - y0) / (y1 - y0) * H; k ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+      ctx.fill();
+      const ll = (x, y) => { const c = new maplibregl.MercatorCoordinate(x, y).toLngLat(); return [c.lng, c.lat]; };
+      wxBgData = { url: cv.toDataURL(), coordinates: [ll(x0, y0), ll(x1, y0), ll(x1, y1), ll(x0, y1)] };
+      wxBgLayer();
+    }
+    bgUpd();
+  }
+  /* Un seul fond à la fois : la météo (si affichée et chargée), sinon le temps de parcours ; la légende suit */
+  function bgUpd() {
+    const wx = wxShown();
+    if (map.getLayer("wxbg")) map.setLayoutProperty("wxbg", "visibility", wx ? "visible" : "none");
+    if (map.getLayer("tt")) map.setLayoutProperty("tt", "visibility", wx ? "none" : "visible");
+    legendUpd();
+  }
+  function legendUpd() {
+    const lg = $("ttlegend"), wx = wxShown();
+    lg.classList.toggle("wx", wx); lg.classList.toggle("show", wx || !!ttData);
+    if (wx || ttData) ttPlace();
+  }
+
+  const setWxZones = fc => { wxZonesData = fc; wxImages(fc); map.getSource("wx")?.setData(fc); };
+  async function showWxZones(date) {
+    const run = ++wxZRun;
+    setWxZones({ type: "FeatureCollection", features: [] }); setWxBg([]); setRain([]);
+    if (!date || !WX_ON || !wxInRange(date)) return;
+    const ds = await wxFetch(WX_ZONES.map(([, x, y]) => [x, y]), date);
+    if (run !== wxZRun) return;
+    const ok = WX_ZONES.map(([n, x, y], i) => ({ n, xy: [x, y], i, d: ds[i] })).filter(z => z.d?.weather_code?.[0] != null);
+    setWxZones({ type: "FeatureCollection", features: ok.map(z => ({ type: "Feature",
+      properties: { name: z.n, big: WX_BIG.has(z.n), img: `wx-${z.d.weather_code[0]}-${Math.round(z.d.temperature_2m_max[0])}` }, geometry: { type: "Point", coordinates: z.xy } })) });
+    /* Légende : seulement les temps présents ce jour-là */
+    const idx = ok.map(z => wmoIdx(z.d.weather_code[0]));
+    $("wx-date").textContent = frDate(date);
+    $("wx-keys").innerHTML = [...new Set(idx)].filter(k => k >= 0).sort((a, b) => a - b)
+      .map(k => `<span><i style="background:rgb(${WX_COL[k]})"></i>${WMO[k][2]}</span>`).join("");
+    setWxBg(ok.map((z, k) => ({ xy: z.xy, col: WX_COL[idx[k]] || [170, 170, 170] })));
+    /* Pluie animée : bruine (5), pluie (6), orage (8), plus ou moins dense */
+    setRain(ok.map((z, k) => ({ xy: z.xy, k: { 5: .45, 6: 1, 8: 1.4 }[idx[k]] })).filter(z => z.k));
+  }
+
+  /* ---------- Pluie animée sur les zones pluvieuses ----------
+     Fines gouttes qui tombent en biais dans un disque d'environ 75 km autour de chaque zone pluvieuse, plus rares vers le bord.
+     Dessinée sur un canevas posé sur la carte (sous les boutons et les fenêtres), recalée à chaque image sur la carte :
+     suit les déplacements et le zoom. Seulement avec la météo affichée, et jamais si l'utilisateur limite les animations. */
+  const RAIN_KM = 75, REDUCED = matchMedia("(prefers-reduced-motion: reduce)");
+  let rainZones = [], rainCv = null, rainRaf = 0;
+  const rnd = s => () => (s = (s * 16807) % 2147483647) / 2147483647;   // pseudo-aléatoire stable (les gouttes ne « sautent » pas)
+  function setRain(zs) {
+    rainZones = zs.map((z, i) => { const r = rnd(i * 7919 + 13); return { ...z, drops: Array.from({ length: 450 }, () => ({ u: r() * 2 - 1, v: r(), s: .55 + r() * .5, l: .7 + r() * .6 })) }; });
+    rainUpd();
+  }
+  function rainUpd() {
+    const on = WX_ON && rainZones.length && !REDUCED.matches;
+    if (!on) { cancelAnimationFrame(rainRaf); rainRaf = 0; if (rainCv) rainCv.hidden = true; return; }
+    if (!rainCv) {
+      rainCv = document.createElement("canvas"); rainCv.className = "rain-cv";
+      map.getCanvasContainer().append(rainCv);
+    }
+    rainCv.hidden = false;
+    if (!rainRaf) rainRaf = requestAnimationFrame(rainFrame);
+  }
+  function rainFrame(now) {
+    rainRaf = requestAnimationFrame(rainFrame);
+    const box = map.getContainer(), W = box.clientWidth, H = box.clientHeight, dpr = devicePixelRatio || 1;
+    if (rainCv.width !== Math.round(W * dpr) || rainCv.height !== Math.round(H * dpr)) { rainCv.width = Math.round(W * dpr); rainCv.height = Math.round(H * dpr); }
+    const g = rainCv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    g.lineCap = "round"; g.lineWidth = 1.6;
+    const col = NIGHT ? "185,215,255" : "18,52,125", t = now / 1000;
+    for (const z of rainZones) {
+      const c = map.project(z.xy), e = map.project([z.xy[0], z.xy[1] + RAIN_KM / 111]), R = Math.hypot(e.x - c.x, e.y - c.y);
+      if (c.x + R < 0 || c.x - R > W || c.y + R < 0 || c.y - R > H || R < 8) continue;
+      const n = Math.min(z.drops.length, Math.round(R * R * .016 * z.k)), len = Math.max(6, Math.min(15, R / 7));
+      for (let i = 0; i < n; i++) {
+        const d = z.drops[i], y01 = (d.v + t * d.s * .55) % 1, x = c.x + d.u * R + (y01 - .5) * R * .25, y = c.y - R + y01 * 2 * R;
+        const q = ((x - c.x) ** 2 + (y - c.y) ** 2) / (R * R); if (q > 1) continue;
+        g.strokeStyle = `rgba(${col},${(.8 * Math.min(1, 1.6 * (1 - q)) * Math.min(1, z.k + .2)).toFixed(3)})`;
+        g.beginPath(); g.moveTo(x, y); g.lineTo(x - len * d.l * .25, y - len * d.l); g.stroke();
+      }
+    }
+  }
+  class WxControl {
+    onAdd() {
+      const box = document.createElement("div"); box.className = "maplibregl-ctrl maplibregl-ctrl-group";
+      const b = this.b = document.createElement("button"); b.type = "button"; b.className = "wx-ctrl";
+      b.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M2.5 8H1M3.6 3.6l1 1M12.4 3.6l-1 1"/><path d="M8.5 20.5h9a3.5 3.5 0 0 0 .3-7 5 5 0 0 0-9.6 1.2A3 3 0 0 0 8.5 20.5z"/></svg>`;
+      const upd = () => { b.classList.toggle("on", WX_ON); b.setAttribute("aria-pressed", String(WX_ON)); b.title = WX_ON ? "Masquer la météo sur la carte" : "Afficher la météo sur la carte"; b.setAttribute("aria-label", b.title); };
+      b.onclick = () => {
+        WX_ON = !WX_ON; upd(); rainUpd();
+        if (map.getLayer("wx")) map.setLayoutProperty("wx", "visibility", WX_ON ? "visible" : "none");
+        if (WX_ON && !wxZonesData.features.length) showWxZones(qDate); else bgUpd();
+      };
+      upd(); box.append(b); return box;
+    }
+    onRemove() { }
+  }
+  async function showWeather(names, date, toStatus) {
+    const run = ++wxRun;
+    showWxZones(date);
+    if (!date || !wxInRange(date)) return;
+    const pts = [...new Set(names)].map(n => ({ n, c: locate(n) })).filter(p => p.c);
+    const ds = await wxFetch(pts.map(p => p.c), date);
+    if (run !== wxRun) return;   // nouvelle recherche lancée entre-temps
+    const res = pts.map((p, i) => [p.n, ds[i]]);
+    const fmt = d => {
+      if (!d || d.weather_code?.[0] == null) return null;
+      const [, ico, lbl] = wmo(d.weather_code[0]), hi = Math.round(d.temperature_2m_max[0]), lo = Math.round(d.temperature_2m_min[0]), pp = d.precipitation_probability_max?.[0];
+      return { txt: `${ico} ${hi}°`, title: `Météo prévue le ${frDate(date)} : ${lbl.toLowerCase()}, ${lo}° à ${hi}°${pp != null ? `, ${pp} % de risque de pluie` : ""}` };
+    };
+    if (toStatus) {
+      const w = fmt(res[0]?.[1]); if (!w || $("status").querySelector(".wx")) return;
+      const s = document.createElement("span"); s.className = "wx"; s.textContent = ` ${w.txt} à ${clean(res[0][0])}`; s.title = w.title;
+      $("status").append(s); return;
+    }
+    const by = new Map(res);
+    for (const li of $("list").querySelectorAll("li[data-n]")) {
+      const w = fmt(by.get(li.dataset.n)), b = li.querySelector("b");
+      if (!w || !b || b.querySelector(".wx")) continue;
+      const s = document.createElement("span"); s.className = "wx"; s.textContent = w.txt; s.title = w.title; s.setAttribute("aria-label", w.title);
+      b.append(s);
+    }
+  }
+
   async function render() {
     const wanted = $("dest").value, full = $("full").checked, ks = kindSet();
     await garesReady.catch(() => { });
@@ -2043,6 +2281,7 @@
     const nOk = items.filter(i => i.ok).length;
     $("status").textContent = (rev ? `${nOk} gare(s) de départ avec des places MAX JEUNE vers ${clean(dest0)}` : `${nOk} destination(s) avec des places MAX JEUNE`)
       + (rDate ? ` à l'aller (${frDate(qDate)}) et au retour (${frDate(rDate)}).` : ".") + (lost.length ? ` Non localisées sur la carte : ${lost.join(", ")}.` : "");
+    showWeather(rev ? [hub()] : items.map(i => i.name), qDate, rev);
     if (!nOk) offerWhen();
     updHint();
   }
@@ -2623,6 +2862,7 @@
     routesData = { type: "FeatureCollection", features: [] }; pathData = { type: "FeatureCollection", features: [] };
     map.getSource("routes")?.setData(routesData); map.getSource("path")?.setData(pathData); setStops([]); showXfers([]); setTravelTime([]);
     $("legend").classList.remove("show"); $("list").innerHTML = "";
+    wxRun++; showWxZones(null);
   }
   function resetAll() {
     /* En premier : le « change » envoyé plus bas sur la destination relancerait sinon la recherche « Quand partir » */
@@ -2930,6 +3170,7 @@
     }
   }
   map.addControl(new MapSelectorPlus({ styles: ["desaturated", "simple", "aerial"], overlays: ["administrativeBoundaries"] }), "top-right");   // juste sous les boutons de zoom
+  map.addControl(new WxControl(), "top-right");   // météo à destination sur la carte : affichée ou non
 
   /* Loupe : recherche d'une gare de départ */
   const fold = t => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
@@ -2956,6 +3197,36 @@
   const WHEN_HELLO = "Choisissez une gare de départ et une destination : le calendrier montre les jours avec des places MAX JEUNE sur les 30 prochains jours.";
   const WHERE_HELLO = "Choisissez une date et une gare de départ.";
   const fmtDay = k => fmtLong(fromIso(k));
+  /* Météo de « Quand partir » : prévision à destination pour chacun des 16 prochains jours (Open-Meteo, un seul appel),
+     ajoutée à la liste des jours et aux cases du calendrier. Au-delà de 16 jours, pas de prévision : rien n'est affiché. */
+  const WXR = new Map();
+  async function whenWeather(name) {
+    const c = locate(name); if (!c) return;
+    const from = iso(new Date()), to = iso(addDays(new Date(), WX_DAYS - 1)), key = `${from}|${c[1].toFixed(2)},${c[0].toFixed(2)}`;
+    if (!WXR.has(key)) {
+      const q = new URLSearchParams({ latitude: c[1].toFixed(3), longitude: c[0].toFixed(3), daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+        timezone: "Europe/Paris", start_date: from, end_date: to });
+      WXR.set(key, fetch(`${WX_URL}?${q}`).then(r => r.ok ? r.json() : Promise.reject()).then(j => j.daily).catch(() => { WXR.delete(key); return null; }));
+    }
+    const d = await WXR.get(key), raw = WHEN.raw;
+    if (!d || !raw || raw.wanted[0] !== name) return;   // nouvelle recherche entre-temps
+    WHEN.wx = new Map(d.time.map((t, i) => {
+      const code = d.weather_code[i]; if (code == null) return null;
+      const [, ico, lbl] = wmo(code), hi = Math.round(d.temperature_2m_max[i]), lo = Math.round(d.temperature_2m_min[i]), pp = d.precipitation_probability_max?.[i];
+      return [t, { txt: `${ico} ${hi}°`, title: `Météo prévue à ${clean(name)} : ${lbl.toLowerCase()}, ${lo}° à ${hi}°${pp != null ? `, ${pp} % de risque de pluie` : ""}` }];
+    }).filter(Boolean));
+    whenWxPatch();
+  }
+  function whenWxPatch() {
+    if (!WHEN.wx) return;
+    const add = (host, d, cls) => {
+      const w = WHEN.wx.get(d); if (!w || !host || host.querySelector(`.${cls}`)) return;
+      const s = document.createElement("span"); s.className = cls; s.textContent = w.txt; s.title = w.title; host.append(s);
+      if (host.matches("button")) host.setAttribute("aria-label", `${host.getAttribute("aria-label")}. ${w.title}`);
+    };
+    $("list").querySelectorAll("li[data-k]").forEach(li => add(li.querySelector("b"), li.dataset.k.split("|")[1], "wx"));
+    $("cal").querySelectorAll(".cal-day[data-d]").forEach(c => add(c, c.dataset.d, "cal-wx"));
+  }
   async function whenSearch(e) {
     const oIata = $("origin").value, d0 = $("dest").value, back = $("wback").checked;
     if (!NAMES.length || !oIata || oIata === ALL_O) { $("status").textContent = "Choisissez une gare de départ."; return; }
@@ -3016,8 +3287,9 @@
       };
       WHEN.raw = { wanted, back, corr, label: $("dest").selectedOptions[0]?.text || d0, dOut: byDate(dOut), dBack: byDate(dBack), cOut: byDate(aOut, bOut, mOut), cBack: byDate(aBack, bBack, mBack) };
       WHEN.sel = null; if (!back) WHEN.dir = "o";
-      whenUpdate();
+      WHEN.wx = null; whenUpdate();
       showResults(true);
+      whenWeather(wanted[0]);
     } catch (err) { $("status").textContent = err.message; }
     $("go").disabled = false; loading(false);
   }
@@ -3069,6 +3341,7 @@
       : `${j(n)} sur ${WHEN.days.length} avec des places MAX JEUNE de ${clean(origin)} à ${clean(R.label)}`)
       + (!n && !R.corr ? ". Essayez d'autoriser des correspondances (Plus de filtres)." : ".");
     whenCal();
+    whenWxPatch();
     if (WHEN.sel) whenShow(WHEN.sel, false, true);
   }
   /* Calendrier (à la place de la carte) : semaines du lundi au dimanche, une case par jour, colorée selon le nombre de trains.
@@ -3081,9 +3354,9 @@
       if (k < iso(today) || k > iso(max)) { cells.push(`<div class="cal-day out" aria-hidden="true"></div>`); continue; }
       const dn = `${d.getDate()}${first || d.getDate() === 1 ? ` ${monShort(d)}` : ""}`, we = d.getDay() % 6 === 0 ? " we" : "", key = `${dir}|${k}`;
       first = false;
-      if (!x?.ok) { cells.push(`<div class="cal-day ${x?.trains.length ? "full" : "none"}${we}" title="${x?.trains.length ? "Trains complets" : "Aucun train MAX JEUNE"}"><span class="cal-dn">${dn}</span><span class="cal-n">${x?.trains.length ? "Complet" : "—"}</span></div>`); continue; }
+      if (!x?.ok) { cells.push(`<div class="cal-day ${x?.trains.length ? "full" : "none"}${we}" data-d="${k}" title="${x?.trains.length ? "Trains complets" : "Aucun train MAX JEUNE"}"><span class="cal-dn">${dn}</span><span class="cal-n">${x?.trains.length ? "Complet" : "—"}</span></div>`); continue; }
       const n = x.free.length, lvl = n >= 7 ? 4 : n >= 4 ? 3 : n >= 2 ? 2 : 1;
-      cells.push(`<button type="button" class="cal-day l${lvl}${we}${key === WHEN.sel ? " sel" : ""}" data-k="${key}" aria-pressed="${key === WHEN.sel}" aria-label="${dir === "b" ? "Retour, " : ""}${fmtDay(k)} : ${n} train${n > 1 ? "s" : ""} MAX JEUNE">
+      cells.push(`<button type="button" class="cal-day l${lvl}${we}${key === WHEN.sel ? " sel" : ""}" data-k="${key}" data-d="${k}" aria-pressed="${key === WHEN.sel}" aria-label="${dir === "b" ? "Retour, " : ""}${fmtDay(k)} : ${n} train${n > 1 ? "s" : ""} MAX JEUNE">
   <span class="cal-dn">${dn}</span><span class="cal-n">${n}<small>train${n > 1 ? "s" : ""}</small></span><span class="cal-s">dès ${x.free[0].dep}</span></button>`);
     }
     const dow = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"].map(d => `<div class="cal-dow">${d}</div>`).join("");
@@ -3241,4 +3514,21 @@
   const tracesReady = loadGeo(TRACES_URL, "TRACES_GEOJSON", buildGraph, "Tracés ferroviaires");
   const garesReady = loadGeo(GARES_URL, "GARES_GEOJSON", buildGares, "Liste des gares");
   loadOrigins();
+  /* Dernière mise à jour du jeu de données tgvmax (métadonnées « data_processed ») : les places ne sont pas en temps réel.
+     Signalée en orange au-delà de 12 h. Échec silencieux : la ligne reste masquée. */
+  (async () => {
+    try {
+      const r = await fetch(EXPORT.replace(/\/exports\/json$/, ""));
+      if (!r.ok) return;
+      const m = (await r.json()).metas?.default || {};
+      const t = new Date(m.data_processed || m.modified);
+      if (isNaN(t)) return;
+      const h = (Date.now() - t) / 36e5, el = $("fresh");
+      const fmt = t.toLocaleString("fr-FR", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+      el.textContent = `Données SNCF mises à jour ${iso(t) === iso(new Date()) ? `aujourd'hui à ${t.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}` : `le ${fmt}`}. Une place peut s'être libérée ou être partie depuis : vérifiez sur SNCF Connect.`;
+      el.title = `Il y a ${h < 1 ? `${Math.round(h * 60)} min` : `${Math.floor(h)} h`}`;
+      el.classList.toggle("old", h > 12);
+      el.hidden = false;
+    } catch { }
+  })();
 })();

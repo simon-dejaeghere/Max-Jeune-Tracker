@@ -217,6 +217,32 @@ header > select:focus {
     transform: translateY(1px)
 }
 
+/* Dernière mise à jour des données SNCF */
+#fresh {
+    flex: none;
+    margin: 0;
+    padding: 6px 16px;
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--mute);
+    border-bottom: 1px solid var(--line)
+}
+
+@media (max-width: 760px) {
+    #fresh {
+        order: 2;
+        padding: 6px 14px
+    }
+}
+
+#fresh.old {
+    color: #b45309
+}
+
+body.night #fresh.old {
+    color: #f5b25c
+}
+
 #status {
     padding: 8px 16px;
     font-size: 13px;
@@ -289,6 +315,47 @@ body.night .when-offer {
 
 #list b {
     display: block
+}
+
+/* Météo prévue à destination */
+#list b .wx {
+    float: right;
+    margin-left: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--mute);
+    white-space: nowrap
+}
+
+#status .wx {
+    white-space: nowrap
+}
+
+/* Boutons de la carte (zoom, fonds, météo) : sans la marge haute des boutons du site, le cadre épouse le bouton */
+.maplibregl-ctrl-group button {
+    margin: 0
+}
+
+/* Météo sur la carte : bouton sous les contrôles de la carte (les zones sont dessinées dans la carte elle-même) */
+.maplibregl-ctrl-group button.wx-ctrl {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #333
+}
+
+.maplibregl-ctrl-group button.wx-ctrl.on {
+    color: var(--accent);
+    background: #e3ecf7
+}
+
+body.night .maplibregl-ctrl-group button.wx-ctrl {
+    color: #dfe6ee
+}
+
+body.night .maplibregl-ctrl-group button.wx-ctrl.on {
+    color: #9cc3f5;
+    background: rgba(90, 140, 210, .25)
 }
 
 .t {
@@ -742,6 +809,58 @@ body.night .when-offer {
     left: calc(var(--x) * 100%);
     transform: translateX(calc(var(--x) * -100%));
     white-space: nowrap
+}
+
+/* Même cadre pour les deux légendes : temps de parcours, ou météo quand elle est affichée */
+#ttlegend .ttl,
+#ttlegend .wxl {
+    display: flex;
+    flex-direction: column
+}
+
+#ttlegend .wxl,
+#ttlegend.wx .ttl {
+    display: none
+}
+
+#ttlegend.wx .wxl {
+    display: flex
+}
+
+/* Pluie animée, posée sur la carte (ne capte pas les clics) */
+.rain-cv {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none
+}
+
+/* Légende météo : largeur ajustée aux libellés (« Plutôt ensoleillé » débordait sinon) */
+#ttlegend.wx {
+    width: auto;
+    min-width: 220px
+}
+
+#ttlegend .wxk {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px 10px;
+    margin-top: 6px
+}
+
+#ttlegend .wxk span {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap
+}
+
+#ttlegend .wxk i {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 3px
 }
 
 #speed {
@@ -3543,6 +3662,18 @@ body.when #cal {
 
 .cal-day.out {
     visibility: hidden
+}
+
+/* Météo prévue à destination, en haut à droite de la case du jour */
+.cal-wx {
+    position: absolute;
+    top: 7px;
+    right: 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: inherit;   /* couleur du texte de la case : lisible aussi sur les cases foncées */
+    opacity: .85;
+    white-space: nowrap
 }
 
 .cal-dn {

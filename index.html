@@ -223,6 +223,8 @@
         </button>
       </div>
     </header>
+    <!-- Date de la dernière mise à jour du jeu de données tgvmax (pas du temps réel) : hors de l'en-tête qui défile, toujours visible -->
+    <p id="fresh" hidden></p>
     <div id="status">Choisissez une date et une gare de départ.</div>
     <ul id="list"></ul>
   </aside>
@@ -284,9 +286,16 @@
     </div>
     <!-- Légende du fond coloré : durée du trajet le plus rapide, interpolée entre les gares (voir setTravelTime) -->
     <div id="ttlegend" aria-label="Légende du temps de parcours">
-      <b>Temps de parcours</b><small>trajet le plus rapide, en heures</small>
-      <div class="bar"></div>
-      <div class="sc" id="tt-sc"></div>
+      <div class="ttl">
+        <b>Temps de parcours</b><small>trajet le plus rapide, en heures</small>
+        <div class="bar"></div>
+        <div class="sc" id="tt-sc"></div>
+      </div>
+      <!-- Météo affichée (bouton de la carte) : le fond est teinté selon le temps prévu, et cette légende remplace la précédente -->
+      <div class="wxl">
+        <b>Météo prévue</b><small id="wx-date"></small>
+        <div class="wxk" id="wx-keys"></div>
+      </div>
     </div>
     <div id="speed"><b>Vitesse max du tronçon</b>
       <div class="bar"></div>
@@ -320,6 +329,7 @@
         <p><b>Sources des données.</b></p>
         <ul>
           <li>Disponibilités MAX JEUNE : SNCF Voyageurs, <a href="https://ressources.data.sncf.com/explore/dataset/tgvmax/" target="_blank" rel="noopener">portail open data SNCF</a>.</li>
+          <li>Météo prévue : <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0).</li>
           <li>Liste des gares : SNCF Réseau, <a href="https://ressources.data.sncf.com/" target="_blank" rel="noopener">open data SNCF</a>.</li>
           <li>Tracés et vitesses des lignes : <a href="https://trainnomade.fr" target="_blank" rel="noopener">Train Nomade</a>, d'après
             © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">contributeurs OpenStreetMap</a>
