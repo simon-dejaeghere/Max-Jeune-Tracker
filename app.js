@@ -915,6 +915,62 @@
     addTrainImages();
     map.addSource("movers", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     map.addLayer({ id: "movers", type: "symbol", source: "movers", layout: { "icon-image": ["get", "icon"], "icon-size": .85, "icon-rotate": ["get", "rot"], "icon-rotation-alignment": "map", "icon-allow-overlap": true, "icon-ignore-placement": true } });
+    /* Vue inclinée (carte en 3D) : la rame est dessinée en volumes (fill-extrusion), avec son ombre au sol */
+    map.addSource("movers3d", { type: "geojson", data: EMPTY_FC, tolerance: 0, buffer: 0 });
+    map.addLayer({ id: "movers3d-shadow", type: "fill", source: "movers3d", filter: ["==", ["get", "sh"], true], layout: { visibility: "none" }, paint: { "fill-color": "#101828", "fill-opacity": .22, "fill-translate": [4, 4], "fill-antialias": true } });
+    map.addLayer({ id: "movers3d", type: "fill-extrusion", source: "movers3d", filter: ["!=", ["get", "sh"], true], layout: { visibility: "none" }, paint: { "fill-extrusion-color": ["get", "c"], "fill-extrusion-base": ["get", "b"], "fill-extrusion-height": ["get", "t"], "fill-extrusion-opacity": 1, "fill-extrusion-vertical-gradient": true } });
+    mode3d = null;
+  }
+  /* ---------- Train en 3D (carte inclinée) ----------
+     Chaque voiture est un empilement de pavés : bande basse, filet, caisse, baies vitrées, toit, et deux bogies.
+     Une pièce : [x0, x1, l0, l1, base, haut, couleur] — x en fraction de la longueur de la voiture (-0,5 → 0,5, nez vers +x),
+     l = largeur relative au début et à la fin de la pièce (pour effiler le nez), base / haut en pixels (convertis en mètres selon le zoom). */
+  const PITCH_3D = 15;
+  let mode3d = null;
+  const PARTS3D = new Map();
+  function parts3d(K, role) {
+    const key = K + role; if (PARTS3D.has(key)) return PARTS3D.get(key);
+    const L = LIVERY[K], body = L.night && role === "loco" ? "#2a3a70" : L.body, roof = "#8f99a4", P = [];
+    const bands = L.duplex
+      ? [[2.4, 5, L.low], [5, 5.6, L.line], [5.6, 6.6, body], [6.6, 8.6, L.win], [8.6, 9.6, body], [9.6, 11.6, L.win], [11.6, 13.4, body], [13.4, 14, roof]]
+      : [[2.4, 5.4, L.low], [5.4, 6, L.line], [6, 7.6, body], [7.6, 10, L.win], [10, 11.6, body], [11.6, 12.2, roof]];
+    /* Tronçon de caisse : bandes coupées à la hauteur max ; noWin = baies remplacées par la caisse ; shield = haut vitré (pare-brise) */
+    const seg = (x0, x1, l0, l1, max = 99, noWin = false, shield = false) => {
+      const bs = bands.filter(([b]) => b < max).map(([b, t, c]) => [b, Math.min(t, max), noWin && c === L.win ? body : c]);
+      if (shield && bs.length) bs[bs.length - 1][2] = L.win;
+      for (const [b, t, c] of bs) P.push([x0, x1, l0, l1, b, t, c]);
+    };
+    const top = bands[bands.length - 1][1];
+    if (role === "car") seg(-.5, .5, 1, 1);
+    else if (L.duplex) {   // motrice TGV / OUIGO : caisse sans baies puis long nez profilé en deux paliers
+      seg(-.5, .12, 1, 1, 99, true);
+      seg(.12, .32, 1, .92, top * .78, true, true);
+      seg(.32, .5, .92, .5, top * .46, true);
+    } else {               // locomotive Intercités : caisse anguleuse, cabine vitrée à l'avant
+      seg(-.5, .36, 1, 1, top - .6, true);
+      seg(.36, .5, 1, .85, top - .6, false, true);
+    }
+    P.push([-.42, -.22, .7, .7, 0, 2.4, "#1b2a3a"], [.22, .42, .7, .7, 0, 2.4, "#1b2a3a"]);   // bogies
+    if (role === "rear") for (const p of P) { const [a, b, l0, l1] = p; p[0] = -b; p[1] = -a; p[2] = l1; p[3] = l0; }
+    PARTS3D.set(key, P); return P;
+  }
+  /* Ajoute les pavés d'une voiture centrée en P, orientée de A vers B ; m = mètres par pixel (zoom et taille de la rame) */
+  function car3d(feats, P, A, B, K, role, m) {
+    const cl = Math.cos(P[1] * Math.PI / 180), MX = 111320 * cl, MY = 110540;
+    let ux = (B[0] - A[0]) * MX, uy = (B[1] - A[1]) * MY; const n = Math.hypot(ux, uy) || 1; ux /= n; uy /= n;
+    const len = CAR_PX * .94 * m, wid = 10 * m;
+    const pt = (x, y) => [P[0] + (ux * x - uy * y) / MX, P[1] + (uy * x + ux * y) / MY];
+    const quad = (x0, x1, l0, l1) => { const a = x0 * len, b = x1 * len, h0 = l0 * wid / 2, h1 = l1 * wid / 2; return [[pt(a, -h0), pt(b, -h1), pt(b, h1), pt(a, h0), pt(a, -h0)]]; };
+    feats.push({ type: "Feature", properties: { sh: true }, geometry: { type: "Polygon", coordinates: quad(-.5, .5, 1.1, 1.1) } });
+    for (const [x0, x1, l0, l1, b, t, c] of parts3d(K, role))
+      feats.push({ type: "Feature", properties: { b: b * m, t: t * m, c }, geometry: { type: "Polygon", coordinates: quad(x0, x1, l0, l1) } });
+  }
+  /* Bascule 2D / 3D selon l'inclinaison de la carte */
+  function setMode3d(on) {
+    if (mode3d === on || !map.getLayer("movers3d")) return;
+    mode3d = on;
+    map.setLayoutProperty("movers", "visibility", on ? "none" : "visible");
+    for (const l of ["movers3d", "movers3d-shadow"]) map.setLayoutProperty(l, "visibility", on ? "visible" : "none");
   }
   /* Met en avant le trajet sélectionné, estompe les autres */
   function applyHighlight() {
@@ -973,12 +1029,14 @@
   /* Halo des trajets non sélectionnés : épaisseur et flou (px au zoom 4, ×1,5 au zoom 8, ×2,2 au zoom 12), opacité */
   const GLOW = { w: 7, blur: 5, op: .16 };
   const LOOP_PAUSE = 700, WAGONS = 3, CAR_PX = 44;   // nombre de wagons, longueur d'une voiture en pixels (à icon-size 1)
+  /* Durée d'un trajet animé (ms) selon sa longueur en km ; SLOW ralentit tous les trains */
+  const SLOW = 1.6, animDur = km => (1800 + Math.min(km, 900) * 3) * SLOW;
   const REDUCE = matchMedia("(prefers-reduced-motion: reduce)").matches;
   /* kinds : type de chaque train de l'itinéraire (train choisi dans la fiche) ; sinon le type prévu pour chaque étape du tracé */
   function launch(name, kinds = null, delay = 0) {
     anims = [];
     const r = routes.find(r => r.name === name), v = curVar(r); if (!r || !r.ok || !v?.coords || REDUCE) return;
-    anims = [{ r, v, kinds: kinds || v.steps.map(s => s[3]), start: performance.now() + delay, dur: 1800 + Math.min(v.cum[v.cum.length - 1], 900) * 3 }];
+    anims = [{ r, v, kinds: kinds || v.steps.map(s => s[3]), start: performance.now() + delay, dur: animDur(v.cum[v.cum.length - 1]) }];
   }
   function pointAt(r, f) {
     const { coords, cum } = r, target = Math.max(0, Math.min(1, f)) * cum[cum.length - 1];
@@ -987,7 +1045,9 @@
     return [A[0] + (B[0] - A[0]) * k, A[1] + (B[1] - A[1]) * k];
   }
   function tick(now) {
-    const src = map.getSource("movers");
+    const src = map.getSource("movers"), src3 = map.getSource("movers3d");
+    const is3d = !!src3 && map.getPitch() > PITCH_3D;
+    if (src3 && mode3d !== is3d) { setMode3d(is3d); src.setData(EMPTY_FC); src3.setData(EMPTY_FC); shown = true; }
     if (src && (anims.length || shown)) {
       anims = anims.filter(a => a.r.name === selected && routes.includes(a.r) && (a.v === backVar || curVar(a.r) === a.v));   // arrêt dès que le trajet n'est plus sélectionné
       const feats = [];
@@ -995,7 +1055,7 @@
         const e = now - a.start; if (e < 0) continue;
         /* Un seul train de l'itinéraire affiché (legNow) : la rame ne parcourt que son tronçon [lo, hi] (fractions du tracé) */
         const L = a.v.cum[a.v.cum.length - 1], b = a.v.bounds || [], one = legNow != null && b.length > 1 && legNow < b.length;
-        const lo = one ? (legNow ? b[legNow - 1] : 0) / L : 0, hi = one ? b[legNow] / L : 1, dur = one ? 1800 + Math.min((hi - lo) * L, 900) * 3 : a.dur;
+        const lo = one ? (legNow ? b[legNow - 1] : 0) / L : 0, hi = one ? b[legNow] / L : 1, dur = one ? animDur((hi - lo) * L) : a.dur;
         const t = (e % (dur + LOOP_PAUSE)) / dur; if (t > 1) continue;   // pause à l'arrivée avant de repartir
         const f = lo + (hi - lo) * (t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
         /* Locomotive en tête, puis les wagons à une longueur de voiture chacun, le long du tracé (ils suivent les courbes).
@@ -1009,11 +1069,16 @@
         for (let k = WAGONS; k >= 0; k--) {
           const fk = f - k * gap; if (fk < lo) continue;
           const P = pointAt(a.v, fk), A = pointAt(a.v, fk - d), B = pointAt(a.v, fk + d);
+          if (is3d) {
+            const K = LIVERY[kind] ? kind : "TGV", role = !k ? "loco" : k === WAGONS && LIVERY[K].duplex ? "rear" : "car";
+            car3d(feats, P, A, B, K, role, kmPx * 1000 * (a.r.name === selected ? 1.1 : .85));
+            continue;
+          }
           const rot = Math.atan2((B[0] - A[0]) * Math.cos((A[1] + B[1]) * Math.PI / 360), B[1] - A[1]) * 180 / Math.PI - 90;
           feats.push({ type: "Feature", properties: { name: a.r.name, rot, icon: trainIcon(kind, k) }, geometry: { type: "Point", coordinates: P } });
         }
       }
-      src.setData({ type: "FeatureCollection", features: feats });
+      (is3d ? src3 : src).setData({ type: "FeatureCollection", features: feats });
       shown = feats.length > 0;
     }
     requestAnimationFrame(tick);
@@ -2375,7 +2440,7 @@
     map.getSource("path")?.setData(pathData);
     showXfers([...(x.xs ? [[x.xs.a, x.xs.b]] : []), ...legs.slice(1).map((l, i) => [legs[i].to, l.from]).filter(([a, b]) => a !== b), ...(x.xe ? [[x.xe.a, x.xe.b]] : [])]);
     applyHighlight();
-    anims = r && backVar && !REDUCE ? [{ r, v: backVar, kinds: legs.map(l => l.kind), start: performance.now(), dur: 1800 + Math.min(backVar.cum[backVar.cum.length - 1], 900) * 3 }] : [];
+    anims = r && backVar && !REDUCE ? [{ r, v: backVar, kinds: legs.map(l => l.kind), start: performance.now(), dur: animDur(backVar.cum[backVar.cum.length - 1]) }] : [];
   }
   function setPath(name, legs = null, per = null) {
     const r = routes.find(r => r.name === name);
